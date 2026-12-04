@@ -1,0 +1,8 @@
+{
+  "command": "revoke-clip",
+  "expected_generation": 1,
+  "payload": {
+    "clip": "OH-B",
+    "version": 1
+  }
+}
