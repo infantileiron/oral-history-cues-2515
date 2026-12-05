@@ -1,7 +1,19 @@
 from app.jsoncodec import digest, integer, text
 
-from .engine import evaluate
-from .fingerprints import pair_signature
+from .fingerprints import is_visible, pair_signature
+
+
+def _visible(by_id, key, policy, role):
+    row = by_id.get(key)
+    levels = policy["allowed"].get(role, [])
+    return row if row is not None and row.get("kind") != "resolution" and is_visible(row, levels) else None
+
+
+def _pair_decided(left, right, records):
+    signature = tuple(map(tuple, pair_signature(left, right)))
+    return any(tuple(tuple(part) for part in row["pair"]) == signature
+               for row in records if row.get("kind") == "resolution"
+               and isinstance(row.get("pair"), list) and len(row["pair"]) == 2)
 
 
 def apply(command, payload, records, policy, context):
@@ -22,7 +34,13 @@ def apply(command, payload, records, policy, context):
     decision = payload.get("decision")
     if decision not in ("duplicate", "independent"):
         raise ValueError("请输入 duplicate 或 independent")
-    if target not in {item["id"] for item in evaluate({"clip": source}, records, policy, context)["items"]}:
+    role = context.get("role", "viewer")
+    # Human judgement may confirm a pair even when direct transcript comparison
+    # misses it. The gate keeps the two hard guarantees: role visibility on both
+    # ends, and a pair version that still matches the live, unrevised records.
+    if _visible(by_id, source, policy, role) is None or _visible(by_id, target, policy, role) is None:
+        raise ValueError("当前无权复核该配对或配对已经处理")
+    if _pair_decided(left, right, records):
         raise ValueError("当前无权复核该配对或配对已经处理")
     pair = pair_signature(left, right)
     key = "OH-PAIR-" + digest(pair)[:24]

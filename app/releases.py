@@ -53,6 +53,24 @@ def publish(db, revision, expected, actor, reason="publish", target=None):
         current_by_id = {key: (seq, body) for key, seq, body in rows_at_head(db)}
         # A new value, ACL or withdrawal supersedes the historical value even during rollback.
         records = [(key, *current_by_id[key]) for key, _, _ in template if key in current_by_id]
+        members = {key for key, _, _ in records}
+        # Pair decisions made after the target release stay effective only while
+        # both reviewed clips remain on the register at their reviewed versions.
+        # Version-mismatched or non-member edges are rejected while searching, so
+        # only currently valid decisions can ever carry a borrowed-transcription path.
+        decided = {key for key, _, body in records if body.get("kind") == "resolution"}
+        for key, (sequence, body) in current_by_id.items():
+            if key in decided or body.get("kind") != "resolution":
+                continue
+            pair = body.get("pair") if isinstance(body, dict) else None
+            endpoints = tuple(part[0] for part in pair) if isinstance(pair, list) else ()
+            versions = tuple(part[1] for part in pair) if isinstance(pair, list) else ()
+            if len(endpoints) != 2 or not all(endpoint in members for endpoint in endpoints):
+                continue
+            current_versions = tuple(current_by_id[endpoint][1].get("version") for endpoint in endpoints)
+            if current_versions == versions:
+                records.append((key, sequence, body))
+        records.sort(key=lambda row: row[0])
     signature = snapshot_digest(records)
     high_water = change_number(db)
     if previous and reason == "publish" and all(

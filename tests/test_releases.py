@@ -44,6 +44,54 @@ class ReleaseTests(CatalogCase):
         self.assertEqual(self.snapshot(rollback["generation"])[second["id"]], (2, second))
         self.assertEqual(rollback["reason"], "rollback")
 
+    def test_rollback_keeps_decisions_whose_endpoints_remain_registered(self):
+        initial = self.seed()
+        chain = [
+            {"id": "CH-A", "title": "链路甲", "text": "alpha bravo charlie delta echo foxtrot golf hotel",
+             "start_ms": 1000, "end_ms": 2000, "license": "archive", "version": 1},
+            {"id": "CH-B", "title": "链路乙", "text": "india juliet kilo lima mike november oscar papa",
+             "start_ms": 3000, "end_ms": 4000, "license": "archive", "version": 1},
+        ]
+        with self.catalog.store.transaction(write=True) as db:
+            ingest(db, [{"id": row["id"], "sequence": 1, "record": row} for row in chain])
+            first = releases.publish(db, 1, initial, "test")
+        # A human-confirmed duplicate pair is created only after the target release.
+        decision = {"id": "OH-PAIR-CHAIN", "kind": "resolution",
+                    "pair": sorted([["CH-A", 1], ["CH-B", 1]]),
+                    "decision": "duplicate", "reviewed_by": "test"}
+        with self.catalog.store.transaction(write=True) as db:
+            ingest(db, [{"id": decision["id"], "sequence": 1, "record": decision}])
+            later = releases.publish(db, 1, first["generation"], "test")
+        rolled = self.edit("rollback",
+                           {"expected_generation": later["generation"], "target_generation": first["generation"]},
+                           "keep-decision")
+        snapshot = self.snapshot(rolled["generation"])
+        # Both clips stay on the register, so the later decision remains effective.
+        self.assertIn(decision["id"], snapshot)
+        self.assertEqual(snapshot[decision["id"]][1]["pair"], decision["pair"])
+
+    def test_rollback_drops_decisions_pointing_at_non_members(self):
+        initial = self.seed()
+        keep = {"id": "CH-A", "title": "链路甲", "text": "alpha bravo charlie delta echo foxtrot golf hotel",
+                "start_ms": 1000, "end_ms": 2000, "license": "archive", "version": 1}
+        ephemeral = {"id": "CH-Z", "title": "临时", "text": "india juliet kilo lima mike november oscar papa",
+                     "start_ms": 3000, "end_ms": 4000, "license": "archive", "version": 1}
+        with self.catalog.store.transaction(write=True) as db:
+            ingest(db, [{"id": keep["id"], "sequence": 1, "record": keep}])
+            member_release = releases.publish(db, 1, initial, "test")
+            ingest(db, [{"id": ephemeral["id"], "sequence": 1, "record": ephemeral}])
+            decision = {"id": "OH-PAIR-EPHEMERAL", "kind": "resolution",
+                        "pair": sorted([["CH-A", 1], ["CH-Z", 1]]),
+                        "decision": "duplicate", "reviewed_by": "test"}
+            ingest(db, [{"id": decision["id"], "sequence": 1, "record": decision}])
+            later = releases.publish(db, 1, member_release["generation"], "test")
+        rolled = self.edit("rollback",
+                           {"expected_generation": later["generation"],
+                            "target_generation": member_release["generation"]}, "drop-decision")
+        snapshot = self.snapshot(rolled["generation"])
+        self.assertNotIn("CH-Z", snapshot)
+        self.assertNotIn(decision["id"], snapshot)
+
     def test_publication_checksum_detects_storage_divergence(self):
         generation = self.seed()
         with self.catalog.store.transaction(write=True) as db:

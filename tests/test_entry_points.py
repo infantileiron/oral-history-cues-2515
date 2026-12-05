@@ -67,6 +67,46 @@ class HttpTests(CatalogCase):
         self.assertEqual(status, 400)
         self.assertIn("error", body)
 
+    def test_chain_borrow_recall_is_served_over_http(self):
+        chain = [
+            {"id": "CH-A", "title": "链路甲", "text": "alpha bravo charlie delta echo foxtrot golf hotel",
+             "start_ms": 1000, "end_ms": 2000, "license": "archive", "version": 1},
+            {"id": "CH-B", "title": "链路乙", "text": "alpha bravo charlie delta echo foxtrot golf hotel",
+             "start_ms": 3000, "end_ms": 4000, "license": "archive", "version": 1},
+            {"id": "CH-C", "title": "链路丙", "text": "india juliet kilo lima mike november oscar papa",
+             "start_ms": 5000, "end_ms": 6000, "license": "archive", "version": 1},
+        ]
+        for index, row in enumerate(chain, start=1):
+            self.request("POST", "/v1/ingest", PUBLISH_TOKEN,
+                         {"events": [{"id": row["id"], "sequence": 1, "record": row}]},
+                         {"Idempotency-Key": f"ingest-{index}"})
+        self.request("POST", "/v1/publish", PUBLISH_TOKEN,
+                     {"revision": 1, "expected_generation": self.generation},
+                     {"Idempotency-Key": "chain-publish"})
+        for index, (left, right) in enumerate((("CH-A", "CH-B"), ("CH-B", "CH-C")), start=1):
+            status, _, body = self.request("POST", "/v1/operate", EDIT_TOKEN, {
+                "command": "resolve-pair",
+                "expected_generation": self._current_generation(),
+                "payload": {"clip": left, "version": 1, "candidate": right,
+                            "candidate_version": 1, "decision": "duplicate"}},
+                {"Idempotency-Key": f"resolve-{index}"})
+            self.assertEqual(status, 200, body)
+        status, _, body = self.request("POST", "/v1/search", VIEW_TOKEN, {"query": {"clip": "CH-A"}})
+        self.assertEqual(status, 200)
+        [candidate] = body["items"]
+        self.assertEqual(candidate["id"], "CH-C")
+        self.assertEqual(candidate["recall"], "borrowed")
+        self.assertIsNone(candidate["similarity"])
+        self.assertEqual([hop["clip"] for hop in candidate["path"]], ["CH-A", "CH-B", "CH-C"])
+        self.assertEqual([hop["range_ms"] for hop in candidate["path"]],
+                         [[1000, 2000], [3000, 4000], [5000, 6000]])
+        status, _, body = self.request("POST", "/v1/search", VIEW_TOKEN,
+                                       {"query": {"clip": "CH-A", "borrow": False}})
+        self.assertEqual(body["items"], [])
+
+    def _current_generation(self):
+        return self.request("GET", "/v1/releases", PUBLISH_TOKEN)[2]["current"]["generation"]
+
     def test_invalid_content_type_and_duplicate_url_parameter(self):
         status, _, _ = self.request("POST", "/v1/search", VIEW_TOKEN, {"query": {}}, {"Content-Type": "text/plain"})
         self.assertEqual(status, 400)
